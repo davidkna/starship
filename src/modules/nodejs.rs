@@ -1,101 +1,125 @@
+use super::definition::{MappedValue, ModuleDefinition};
 use super::{Context, Module, ModuleConfig};
 
 use crate::configs::nodejs::NodejsConfig;
-use crate::formatter::{StringFormatter, VersionFormatter};
+use crate::formatter::VersionFormatter;
 
 use regex::Regex;
 use semver::Version;
 use semver::VersionReq;
 use serde_json as json;
-use std::ops::Deref;
-use std::sync::LazyLock;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 /// Creates a module with the current Node.js version
 pub fn module<'a>(context: &'a Context) -> Option<Module<'a>> {
-    let mut module = context.new_module("nodejs");
-    let config = NodejsConfig::try_load(module.config);
-    let is_js_project = context
-        .try_begin_scan()?
-        .set_files(&config.detect_files)
-        .set_extensions(&config.detect_extensions)
-        .set_folders(&config.detect_folders)
-        .is_match();
+    let config = NodejsConfig::try_load(context.config.get_module_config(Nodejs::NAME));
+    Nodejs::module(context, config)
+}
 
-    let is_esy_project = context
-        .try_begin_scan()?
-        .set_folders(&["esy.lock"])
-        .is_match();
+struct Nodejs<'a> {
+    context: &'a Context<'a>,
+    config: NodejsConfig<'a>,
+    // Different formatter variables share these acquisitions. Repeated uses of
+    // the same variable are already cached by StringFormatter.
+    nodejs_version: OnceLock<Option<String>>,
+    engines_version: OnceLock<Option<String>>,
+}
 
-    if !is_js_project || is_esy_project {
-        return None;
+impl Nodejs<'_> {
+    fn nodejs_version(&self) -> Option<&str> {
+        self.nodejs_version
+            .get_or_init(|| {
+                self.context
+                    .exec_cmd("node", &["--version"])
+                    .map(|cmd| cmd.stdout)
+            })
+            .as_deref()
     }
 
-    let nodejs_version = LazyLock::new(|| {
-        context
-            .exec_cmd("node", &["--version"])
-            .map(|cmd| cmd.stdout)
-    });
-    let engines_version = LazyLock::new(|| get_engines_version(context));
+    fn engines_version(&self) -> Option<&str> {
+        self.engines_version
+            .get_or_init(|| get_engines_version(self.context))
+            .as_deref()
+    }
 
-    let parsed = StringFormatter::new(config.format).and_then(|formatter| {
-        formatter
-            .map_meta(|var, _| match var {
-                "symbol" => Some(config.symbol),
-                _ => None,
-            })
-            .map_style(|variable| match variable {
-                "style" => {
-                    let in_engines_range = check_engines_version(
-                        nodejs_version.as_deref(),
-                        engines_version.as_deref(),
-                    );
+    fn in_engines_range(&self) -> bool {
+        check_engines_version(self.nodejs_version(), self.engines_version())
+    }
+}
 
-                    if in_engines_range {
-                        Some(Ok(config.style))
-                    } else {
-                        Some(Ok(config.not_capable_style))
-                    }
-                }
-                _ => None,
-            })
-            .map(|variable| match variable {
-                "version" => {
-                    let node_ver = nodejs_version
-                        .deref()
-                        .as_ref()?
-                        .trim_start_matches('v')
-                        .trim();
+impl<'a> ModuleDefinition<'a> for Nodejs<'a> {
+    const NAME: &'static str = "nodejs";
+    type Config = NodejsConfig<'a>;
 
-                    VersionFormatter::format_module_version(
-                        module.get_name(),
-                        node_ver,
-                        config.version_format,
-                    )
-                    .map(Ok)
-                }
-                "engines_version" => {
-                    let in_engines_range = check_engines_version(
-                        nodejs_version.as_deref(),
-                        engines_version.as_deref(),
-                    );
-                    let eng_ver = engines_version.as_deref()?.to_string();
-
-                    (!in_engines_range).then_some(Ok(eng_ver))
-                }
-                _ => None,
-            })
-            .parse(None, Some(context))
-    });
-
-    module.set_segments(match parsed {
-        Ok(segments) => segments,
-        Err(error) => {
-            log::warn!("Error in module `nodejs`:\n{error}");
-            return None;
+    fn new(context: &'a Context<'a>, config: Self::Config) -> Self {
+        Self {
+            context,
+            config,
+            nodejs_version: OnceLock::new(),
+            engines_version: OnceLock::new(),
         }
-    });
+    }
 
-    Some(module)
+    fn context(&self) -> &'a Context<'a> {
+        self.context
+    }
+
+    fn format(&self) -> &'a str {
+        self.config.format
+    }
+
+    fn is_active(&self) -> bool {
+        let is_js_project = self.context.try_begin_scan().is_some_and(|scan| {
+            scan.set_files(&self.config.detect_files)
+                .set_extensions(&self.config.detect_extensions)
+                .set_folders(&self.config.detect_folders)
+                .is_match()
+        });
+        is_js_project
+            && self
+                .context
+                .try_begin_scan()
+                .is_some_and(|scan| !scan.set_folders(&["esy.lock"]).is_match())
+    }
+
+    fn map_meta(&self, variable: &str, _variables: &BTreeSet<String>) -> Option<&'a str> {
+        match variable {
+            "symbol" => Some(self.config.symbol),
+            _ => None,
+        }
+    }
+
+    fn map_style(&self, variable: &str) -> MappedValue<'_> {
+        match variable {
+            "style" => Some(Ok(if self.in_engines_range() {
+                self.config.style.into()
+            } else {
+                self.config.not_capable_style.into()
+            })),
+            _ => None,
+        }
+    }
+
+    fn map(&self, variable: &str) -> MappedValue<'_> {
+        match variable {
+            "version" => {
+                let node_ver = self.nodejs_version()?.trim_start_matches('v').trim();
+                VersionFormatter::format_module_version(
+                    Self::NAME,
+                    node_ver,
+                    self.config.version_format,
+                )
+                .map(|version| Ok(version.into()))
+            }
+            "engines_version" => {
+                let in_engines_range = self.in_engines_range();
+                let engines_version = self.engines_version()?;
+                (!in_engines_range).then_some(Ok(engines_version.into()))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn get_engines_version(context: &Context) -> Option<String> {
@@ -132,11 +156,38 @@ fn check_engines_version(nodejs_version: Option<&str>, engines_version: Option<&
 
 #[cfg(test)]
 mod tests {
+    use super::{Nodejs, NodejsConfig};
+    use crate::modules::definition::ModuleDefinition;
     use crate::test::ModuleRenderer;
     use nu_ansi_term::Color;
     use std::fs::{self, File};
     use std::io;
     use std::io::Write;
+
+    #[test]
+    fn renders_with_supplied_config() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"engines":{"node":"<12.0.0"}}"#,
+        )?;
+        let context = ModuleRenderer::new("nodejs").path(dir.path()).into();
+        let module = Nodejs::module(
+            &context,
+            NodejsConfig {
+                format: "[$symbol$version $engines_version]($style)",
+                symbol: "Node ",
+                version_format: "${raw}",
+                ..NodejsConfig::default()
+            },
+        )
+        .expect("Node project should render");
+        assert_eq!(
+            module.to_string(),
+            Color::Red.bold().paint("Node 12.0.0 <12.0.0").to_string()
+        );
+        dir.close()
+    }
 
     #[test]
     fn folder_without_node_files() -> io::Result<()> {

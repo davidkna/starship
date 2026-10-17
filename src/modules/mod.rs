@@ -19,6 +19,7 @@ mod crystal;
 pub mod custom;
 mod daml;
 mod dart;
+mod definition;
 mod deno;
 mod directory;
 mod direnv;
