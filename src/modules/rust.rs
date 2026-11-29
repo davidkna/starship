@@ -10,7 +10,7 @@ use super::{Context, Module, ModuleConfig};
 
 use crate::configs::rust::RustConfig;
 use crate::formatter::{StringFormatter, VersionFormatter};
-use crate::utils::{create_command, read_file};
+use crate::utils::read_file;
 use home::rustup_home;
 
 use std::sync::OnceLock;
@@ -105,7 +105,7 @@ impl RustToolingEnvironmentInfo {
                     })
                     .and_then(|rustc| {
                         log::trace!("Running rustc --version directly with {rustc:?}");
-                        create_command(rustc).map(|mut cmd| {
+                        context.create_command(rustc).map(|mut cmd| {
                             cmd.arg("--version");
                             cmd
                         })
@@ -114,7 +114,7 @@ impl RustToolingEnvironmentInfo {
                         // If that fails, try running rustup rustup run <toolchain> rustc --version
                         // Depending on the source of the toolchain override, it might not have been a full toolchain name ("stable" or "nightly").
                         log::trace!("Running rustup {toolchain} rustc --version");
-                        create_command("rustup").map(|mut cmd| {
+                        context.create_command("rustup").map(|mut cmd| {
                             cmd.args(["run", toolchain, "rustc", "--version"]);
                             cmd
                         })
@@ -139,7 +139,8 @@ impl RustToolingEnvironmentInfo {
 
         self.rustc_verbose_output
             .get_or_init(|| {
-                let Output { status, stdout, .. } = create_command("rustc")
+                let Output { status, stdout, .. } = context
+                    .create_command("rustc")
                     .and_then(|mut cmd| {
                         cmd.args(["-Vv"]).current_dir(&context.current_dir).output()
                     })
