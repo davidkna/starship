@@ -282,7 +282,7 @@ Note: Only Nushell v0.96+ is supported
 Add the following to the end of your PowerShell configuration (find it by running `$PROFILE`):
 
 ```powershell
-Invoke-Expression (&starship init powershell)
+Invoke-Expression (&starship init pwsh | Out-String)
 ```
 
 </details>

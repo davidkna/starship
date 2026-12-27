@@ -24,7 +24,7 @@ function Invoke-Starship-TransientFunction {
   &starship module character
 }
 
-Invoke-Expression (&starship init powershell)
+Invoke-Expression (&starship init pwsh | Out-String)
 
 Enable-TransientPrompt
 ```
@@ -280,7 +280,7 @@ function Invoke-Starship-PreCommand {
   $host.ui.RawUI.WindowTitle = "$env:USERNAME@$env:COMPUTERNAME`: $pwd `a"
 }
 
-Invoke-Expression (&starship init powershell)
+Invoke-Expression (&starship init pwsh | Out-String)
 ```
 
 ## Enable Right Prompt {#enable-right-prompt}

@@ -175,6 +175,7 @@ pub fn init_stub(shell_name: &str) -> io::Result<()> {
             r"Invoke-Expression (& {} init powershell --print-full-init | Out-String)",
             starship.sprint_pwsh()?
         ),
+        "pwsh" => print_script(PWSH_INIT, &starship.sprint_pwsh()?),
         "ion" => print!("eval $({} init ion --print-full-init)", starship.sprint()?),
         "elvish" => print!(
             r"eval ({} init elvish --print-full-init | slurp)",
@@ -223,7 +224,7 @@ pub fn init_main(shell_name: &str) -> io::Result<()> {
         "bash" => print_script(BASH_INIT, &starship_path.sprint_posix()?),
         "zsh" => print_script(ZSH_INIT, &starship_path.sprint_posix()?),
         "fish" => print_script(FISH_INIT, &starship_path.sprint_posix()?),
-        "powershell" => print_script(PWSH_INIT, &starship_path.sprint_pwsh()?),
+        "powershell" | "pwsh" => print_script(PWSH_INIT, &starship_path.sprint_pwsh()?),
         "ion" => print_script(ION_INIT, &starship_path.sprint()?),
         "elvish" => print_script(ELVISH_INIT, &starship_path.sprint_elv()?),
         "tcsh" => print_script(TCSH_INIT, &starship_path.sprint_posix()?),
