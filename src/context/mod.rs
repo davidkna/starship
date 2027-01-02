@@ -6,8 +6,9 @@ use crate::utils::{CommandOutput, PathExt, read_file};
 use crate::modules;
 use crate::utils;
 use clap::Parser;
+use gix::Repository;
+use gix::ThreadSafeRepository;
 use gix::config::tree::{Key, Safe};
-use gix::{Repository, ThreadSafeRepository};
 #[cfg(test)]
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -35,6 +36,7 @@ mod git_repo;
 mod jj_repo;
 
 pub use command::ContextCommand;
+pub(crate) use git_repo::for_metadata;
 pub use git_repo::{GitRemote, GitRepo};
 pub use jj_repo::JJRepo;
 #[cfg(test)]
@@ -66,6 +68,9 @@ pub struct Context<'a> {
 
     /// Private field to store Git information for modules who need it
     git_repo: OnceLock<Result<GitRepo, gix::Error>>,
+    /// Test-only trust override injected during Git discovery. `None` exercises normal discovery.
+    #[cfg(test)]
+    pub(crate) git_trust: Option<gix::sec::Trust>,
 
     /// Private field to store JJ information for modules who need it
     jj_repo: OnceLock<Option<JJRepo>>,
@@ -194,6 +199,8 @@ impl<'a> Context<'a> {
             logical_dir,
             dir_contents: OnceLock::new(),
             git_repo: OnceLock::new(),
+            #[cfg(test)]
+            git_trust: Some(gix::sec::Trust::Full),
             jj_repo: OnceLock::new(),
             fossil_supports_no_th_hook: OnceLock::new(),
             shell,
@@ -397,11 +404,31 @@ impl<'a> Context<'a> {
                     match ThreadSafeRepository::discover_with_environment_overrides_opts(
                         &self.current_dir,
                         gix::discover::upwards::Options {
+                            #[cfg(test)]
+                            trust: match self.git_trust {
+                                Some(trust) => gix::discover::upwards::TrustPolicy::Assume(trust),
+                                None => gix::discover::upwards::TrustPolicy::default(),
+                            },
                             match_ceiling_dir_or_error: false,
                             ..Default::default()
                         },
                         |options, trust| {
-                            // Implicitly treat bare repositories as untrusted
+                            #[cfg(test)]
+                            let (options, trust) = match self.git_trust {
+                                Some(injected) => (
+                                    options
+                                        .with_trust(injected)
+                                        .configure_related_repository(move |_, options| {
+                                            Ok(std::ops::ControlFlow::Continue(
+                                                options.with_trust(injected),
+                                            ))
+                                        })
+                                        // Ignore inherited approvals so injected trust is deterministic.
+                                        .cli_overrides(["safe.directory="]),
+                                    injected,
+                                ),
+                                None => (options, trust),
+                            };
                             options
                                 .config_overrides([bare_repository_override])
                                 .permissions(gix::open::Permissions {
@@ -1119,6 +1146,7 @@ fn get_remote_repository_info(
     branch_name: Option<&gix::refs::FullNameRef>,
 ) -> Option<GitRemote> {
     let branch_name = branch_name?;
+    let repository = for_metadata(repository.clone())?;
     let branch = repository
         .branch_remote_ref_name(branch_name, gix::remote::Direction::Fetch)
         .and_then(std::result::Result::ok)
@@ -1126,7 +1154,6 @@ fn get_remote_repository_info(
     let name = repository
         .branch_remote_name(branch_name.shorten(), gix::remote::Direction::Fetch)
         .map(|n| n.to_string());
-
     Some(GitRemote { branch, name })
 }
 
@@ -1250,6 +1277,33 @@ mod tests {
             assert!(Properties::try_parse_from(["starship", flag, "--jobs"]).is_err());
             assert!(Properties::try_parse_from(["starship", flag, "--not-a-number"]).is_err());
         }
+    }
+
+    #[test]
+    fn git_discovery_trust_override_and_default() -> io::Result<()> {
+        use crate::test::{COMMON_GIT_PROVIDERS, ModuleRenderer, fixture_repo};
+        use gix::sec::Trust;
+
+        let dir = fixture_repo(COMMON_GIT_PROVIDERS[0])?;
+        let path = dir.path();
+        let render = || ModuleRenderer::new("git_status").path(path);
+
+        let default: Context = render().into();
+        let repo = default.get_git_repo().unwrap();
+        assert_eq!(repo.trust, Trust::Full);
+        assert_eq!(repo.use_git_executable(true), Some(true));
+
+        let reduced: Context = render().git_trust(Trust::Reduced).into();
+        let repo = reduced.get_git_repo().unwrap();
+        assert_eq!(repo.trust, Trust::Reduced);
+        assert_eq!(repo.use_git_executable(true), Some(false));
+
+        // Passing `None` skips test injection and exercises normal discovery.
+        let no_injection: Context = render().git_trust(None).into();
+        let repo = no_injection.get_git_repo().unwrap();
+        assert_eq!(repo.trust, Trust::Full);
+        assert_eq!(repo.use_git_executable(true), Some(true));
+        Ok(())
     }
 
     #[test]

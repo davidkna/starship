@@ -756,6 +756,7 @@
         "deleted": "✘",
         "renamed": "»",
         "modified": "!",
+        "ambiguous": "~",
         "staged": "+",
         "untracked": "?",
         "typechanged": "",
@@ -4217,6 +4218,10 @@
         "modified": {
           "type": "string",
           "default": "!"
+        },
+        "ambiguous": {
+          "type": "string",
+          "default": "~"
         },
         "staged": {
           "type": "string",

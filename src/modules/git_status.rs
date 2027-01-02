@@ -7,11 +7,12 @@ use crate::{context, num_configured_starship_threads, num_threads};
 use gix::bstr::ByteSlice;
 use gix::status::Submodule;
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const ALL_STATUS_FORMAT: &str =
-    "$conflicted$stashed$deleted$renamed$modified$typechanged$staged$untracked";
+    "$conflicted$stashed$deleted$renamed$modified$ambiguous$typechanged$staged$untracked";
 
 /// Creates a module with the Git branch in the current directory
 ///
@@ -133,6 +134,7 @@ fn count_field<'a>(name: &str, config: &GitStatusConfig<'a>) -> Option<CountFiel
         "deleted" => (config.deleted, |s| s.deleted),
         "renamed" => (config.renamed, |s| s.renamed),
         "modified" => (config.modified, |s| s.modified),
+        "ambiguous" => (config.ambiguous, |s| s.ambiguous),
         "staged" => (config.staged, |s| s.staged),
         "untracked" => (config.untracked, |s| s.untracked),
         "typechanged" => (config.typechanged, |s| s.typechanged),
@@ -282,7 +284,20 @@ fn get_repo_status(
             repo_status.behind = Some(behind);
         }
 
-        for change in status.filter_map(Result::ok) {
+        let mut ambiguous_paths = HashSet::new();
+        for result in status {
+            let change = match result {
+                Ok(change) => change,
+                Err(error) => {
+                    if let Some(entry) = error
+                        .error()
+                        .downcast_ref::<gix::status::plumbing::EntryError>()
+                    {
+                        ambiguous_paths.insert(entry.path.clone());
+                    }
+                    continue;
+                }
+            };
             use gix::status;
             match &change {
                 status::Item::TreeIndex(change) => {
@@ -376,6 +391,7 @@ fn get_repo_status(
             // Keep it for potential reuse by `git_metrics`
             repo_status.changes.push(change);
         }
+        repo_status.ambiguous = ambiguous_paths.len();
         if is_interrupted.load(Ordering::Relaxed) {
             repo_status = RepoStatus {
                 ahead: repo_status.ahead,
@@ -419,11 +435,11 @@ fn ahead_behind_from_git(context: &Context, repo: &context::GitRepo) -> Option<(
 fn ahead_behind(repo: &gix::Repository) -> Option<(usize, usize)> {
     use gix::refspec::{MatchGroup, match_group::Item, parse, parse::Operation};
     use gix::revision::plumbing::ahead_behind_counts::Options;
-
     let mut branch = repo.head_ref().ok()??;
+    let branch_name = branch.name().shorten();
     let config = repo.config_snapshot();
     let config = config.plumbing();
-    let branch_name = branch.name().shorten();
+
     let remote = config.string_by("branch", branch_name, "remote")?;
     let merge = config.strings_by("branch", branch_name, "merge")?;
     let upstream = if remote == "." {
@@ -505,6 +521,7 @@ pub struct RepoStatus {
     deleted: usize,
     renamed: usize,
     modified: usize,
+    ambiguous: usize,
     staged: usize,
     typechanged: usize,
     untracked: usize,
@@ -755,6 +772,67 @@ pub mod tests {
 
         assert_eq!(expected, actual);
         repo_dir.close()
+    }
+
+    #[test]
+    fn ambiguous_clean_filters_preserve_other_changes() -> io::Result<()> {
+        let repo = fixture_repo(COMMON_GIT_PROVIDERS[0])?;
+        let path = repo.path();
+        fs::write(path.join(".gitattributes"), "*.filtered filter=demo\n")?;
+        for name in ["a.filtered", "b.filtered", "ordinary"] {
+            fs::write(path.join(name), "original\n")?;
+        }
+        for args in [
+            &["add", "."][..],
+            &["commit", "-m", "track files"],
+            &["config", "filter.demo.clean", "touch executed; cat"],
+            &["config", "safe.directory", "*"],
+        ] {
+            assert!(
+                create_command("git")?
+                    .current_dir(path)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        for name in ["a.filtered", "b.filtered", "ordinary"] {
+            fs::write(path.join(name), "changed contents\n")?;
+        }
+        let render = || {
+            ModuleRenderer::new("git_status")
+                .path(path)
+                .git_trust(gix::sec::Trust::Reduced)
+                .config(toml::toml! {
+                    [git_status]
+                    ahead = ""
+                })
+        };
+        assert_eq!(render().collect(), format_output("!~"));
+        assert_eq!(
+            render()
+                .config(toml::toml! {
+                    [git_status]
+                    format = "$modified$ambiguous"
+                    modified = "!$count"
+                    ambiguous = "~$count"
+                })
+                .collect()
+                .as_deref(),
+            Some("!1~2")
+        );
+        assert_eq!(
+            render()
+                .config(toml::toml! {
+                    [git_status]
+                    ambiguous = ""
+                    ahead = ""
+                })
+                .collect(),
+            format_output("!")
+        );
+        assert!(!path.join("executed").exists());
+        repo.close()
     }
 
     #[test]

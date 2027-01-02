@@ -3,6 +3,9 @@
 The `git_metrics` module will show the number of added and deleted lines in
 the current git repository.
 
+Gitoxide skips worktree line counts for [ambiguous paths](./git_status.md).
+Using the Git executable requires full repository trust.
+
 > [!TIP]
 > This module is disabled by default.
 > To enable it, set `disabled` to `false` in your configuration file.

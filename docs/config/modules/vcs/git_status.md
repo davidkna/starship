@@ -7,6 +7,15 @@ current directory.
 > The Git Status module is very slow in Windows directories (for example under `/mnt/c/`) when in a WSL environment.
 > You can disable the module or use the `windows_starship` option to use a Windows-native Starship executable to compute `git_status` for those paths.
 
+**`~` can mean the repository has reduced trust.** Gitoxide shows it when a path's
+status is uncertain, often because reduced trust blocks a local clean filter.
+Repositories owned by the current user are trusted by default. For other repositories,
+run `git config --global --add safe.directory /absolute/path/to/repo` to approve full trust.
+
+Full trust allows `use_git_executable` and the Git fallbacks for fsmonitor, sparse indexes,
+and reftables to run. Adding `safe.directory` does not enable `use_git_executable`, which
+remains `false` by default; set `use_git_executable = true` to compute status with the Git executable.
+
 ### Options
 
 | Option                 | Default                                       | Description                                                                                                 |
@@ -20,6 +29,7 @@ current directory.
 | `untracked`            | `'?'`                                         | The format shown when there are untracked files in the working directory.                                   |
 | `stashed`              | `'\$'`                                        | The format shown when a stash exists for the local repository.                                              |
 | `modified`             | `'!'`                                         | The format shown when there are file modifications in the working directory.                                |
+| `ambiguous`            | `'~'`                                         | The format shown when Gitoxide cannot determine the status of a worktree path.                              |
 | `staged`               | `'+'`                                         | The format shown when a new file has been added to the staging area.                                        |
 | `renamed`              | `'»'`                                         | The format shown when a renamed file has been added to the staging area.                                    |
 | `deleted`              | `'✘'`                                         | The format shown when a file's deletion has been added to the staging area.                                 |
@@ -36,7 +46,7 @@ current directory.
 | `index_typechanged`    | `""`                                          | The format shown when a file's type has been changed in the staging area.                                   |
 | `disabled`             | `false`                                       | Disables the `git_status` module.                                                                           |
 | `windows_starship`     |                                               | Use this (Linux) path to a Windows Starship executable to render `git_status` when on Windows paths in WSL. |
-| `use_git_executable`   | `false`                                       | Do not use `gitoxide` for computing the status, but use the `git` executable instead.                       |
+| `use_git_executable`   | `false`                                       | Use the Git executable instead of Gitoxide to compute status in trusted repositories.                       |
 
 ### Variables
 
@@ -44,12 +54,13 @@ The following variables can be used in `format`:
 
 | Variable               | Description                                                                                                   |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `all_status`           | Shortcut for `$conflicted$stashed$deleted$renamed$modified$typechanged$staged$untracked`.                     |
+| `all_status`           | Shortcut for `$conflicted$stashed$deleted$renamed$modified$ambiguous$typechanged$staged$untracked`.           |
 | `ahead_behind`         | Displays `diverged`, `ahead`, `behind` or `up_to_date` format string based on the current status of the repo. |
 | `conflicted`           | Displays `conflicted` when this branch has merge conflicts.                                                   |
 | `untracked`            | Displays `untracked` when there are untracked files in the working directory.                                 |
 | `stashed`              | Displays `stashed` when a stash exists for the local repository.                                              |
 | `modified`             | Displays `modified` when there are file modifications in the working directory.                               |
+| `ambiguous`            | Displays `ambiguous` for paths whose status Gitoxide could not determine.                                     |
 | `staged`               | Displays `staged` when a new file has been added to the staging area.                                         |
 | `renamed`              | Displays `renamed` when a renamed file has been added to the staging area.                                    |
 | `deleted`              | Displays `deleted` when a file's deletion has been added to the staging area.                                 |
@@ -73,7 +84,7 @@ The following variables can be used in `diverged`:
 | `ahead_count`  | Number of commits ahead of the tracking branch |
 | `behind_count` | Number of commits behind the tracking branch   |
 
-The following variables can be used in `conflicted`, `ahead`, `behind`, `untracked`, `stashed`, `modified`, `staged`, `renamed`, `deleted`, `typechanged`, `worktree_added`, `worktree_deleted`, `worktree_modified`, `worktree_typechanged`, `index_added`, `index_deleted`, `index_modified`, and `index_typechanged`:
+The following variables can be used in `conflicted`, `ahead`, `behind`, `untracked`, `stashed`, `modified`, `ambiguous`, `staged`, `renamed`, `deleted`, `typechanged`, `worktree_added`, `worktree_deleted`, `worktree_modified`, `worktree_typechanged`, `index_added`, `index_deleted`, `index_modified`, and `index_typechanged`:
 
 | Variable | Description                                                                         |
 | -------- | ----------------------------------------------------------------------------------- |

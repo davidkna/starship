@@ -38,15 +38,12 @@ pub fn module<'a>(context: &'a Context) -> Option<Module<'a>> {
         // Use git executable for branch information
         if let Some((branch, remote_branch)) = get_branch_info_from_git(context, repo) {
             // Successfully got branch name, parse upstream into remote_name and remote_branch
-            let remote_name = remote_branch
-                .as_ref()
-                .map(|remote_branch| {
-                    find_longest_matching_remote_name(
-                        remote_branch.as_ref(),
-                        &gix_repo.remote_names(),
-                    )
-                })
-                .unwrap_or_default();
+            let remote_name = remote_branch.as_ref().and_then(|remote_branch| {
+                find_longest_matching_remote_name(
+                    remote_branch.as_ref(),
+                    &crate::context::for_metadata(gix_repo.clone())?.remote_names(),
+                )
+            });
             (
                 branch.shorten().to_string(),
                 remote_branch

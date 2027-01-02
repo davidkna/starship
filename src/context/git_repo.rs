@@ -48,6 +48,15 @@ pub struct GitRemote {
     pub name: Option<String>,
 }
 
+/// Use this temporary handle only for reading metadata such as branch and remote names.
+/// The section filter also controls access to executable configuration.
+pub(crate) fn for_metadata(repo: Repository) -> Option<Repository> {
+    if repo.git_dir_trust() == TrustLevel::Full {
+        return Some(repo);
+    }
+    repo.with_config_section_filter(|_| true).ok()
+}
+
 impl GitRepo {
     /// Opens the associated git repository.
     pub fn open(&self) -> Repository {
