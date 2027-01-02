@@ -96,7 +96,7 @@ name or path, Starship adds these flags:
 | -------------------- | ----------------------- |
 | `sh`, `dash`, `ksh`  | `-c`                    |
 | `bash`               | `--noprofile --norc -c` |
-| `zsh`                | `-f -c`                 |
+| `zsh`, `tcsh`        | `-f -c`                 |
 | `fish`               | `--no-config -c`        |
 | `nu`                 | `--no-config-file -c`   |
 | `powershell`, `pwsh` | `-NoProfile -Command`   |

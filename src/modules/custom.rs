@@ -351,6 +351,7 @@ mod tests {
             (vec!["sh"], "sh -c script"),
             (vec!["/bin/bash"], "/bin/bash --noprofile --norc -c script"),
             (vec!["zsh"], "zsh -f -c script"),
+            (vec!["tcsh"], "tcsh -f -c script"),
             (vec!["fish"], "fish --no-config -c script"),
             (vec!["pwsh"], "pwsh -NoProfile -Command script"),
             (
@@ -373,6 +374,21 @@ mod tests {
                 .collect();
             assert_eq!(actual.as_deref(), Some("ok"), "{expected}");
         }
+    }
+
+    #[test]
+    fn tcsh_reads_scripts_from_stdin_without_startup_files() {
+        let actual = ModuleRenderer::new("custom.test")
+            .cmd("tcsh -f", mock_output("ok"))
+            .config(toml::toml! {
+                [custom.test]
+                format = "$output"
+                shell = "tcsh"
+                use_stdin = true
+                command = "script"
+            })
+            .collect();
+        assert_eq!(actual.as_deref(), Some("ok"));
     }
 
     #[test]
