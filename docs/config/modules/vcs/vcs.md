@@ -30,12 +30,10 @@ order = [
   "pijul",
 ]
 # Any module (except `$vcs` itself to avoid infinite loops) can be included here
-git_modules = "$git_branch${custom.foo}"
+git_modules = "$git_branch${custom.git-email}"
 
 # See documentation for custom modules
-[custom.foo]
-command = 'echo foo'
-detect_files = ['foo']
-when = ''' test "$HOME" = "$PWD" '''
-format = ' transcending [$output]($style)'
+[custom.git-email]
+command = ["git", "config", "user.email"]
+format = ' [$output]($style)'
 ```

@@ -1,12 +1,9 @@
 use std::env;
-use std::fmt::{self, Debug};
-use std::path::Path;
 
-use super::{Context, Module, ModuleConfig};
+use super::{Context, Module};
 
 use crate::{
-    config::Either,
-    configs::custom::CustomConfig,
+    configs::custom::{CustomCommand, CustomConfig, CustomWhen},
     context::ContextCommand,
     formatter::StringFormatter,
     utils::{CommandError, CommandOutput},
@@ -14,19 +11,18 @@ use crate::{
 
 /// Creates a custom module with some configuration
 ///
-/// The relevant TOML config will set the files, extensions, and directories needed
-/// for the module to be displayed. If none of them match, and optional "when"
-/// command can be run -- if its result is 0, the module will be shown.
+/// At least one configured `detect_*` rule must match, and any supplied `when` must succeed.
+/// Without either of them, configuring a `command` is enough.
 ///
-/// Finally, the content of the module itself is also set by a command.
+/// The content of the module itself is set by `command`. If it fails or prints nothing,
+/// the whole module is hidden.
 pub fn module<'a>(name: &str, context: &'a Context) -> Option<Module<'a>> {
-    let toml_config = get_config(name, context)?;
-    let config = CustomConfig::load(toml_config);
+    let config = get_config(name, context)?;
     if config.disabled {
         return None;
     }
 
-    if let Some(os) = config.os
+    if let Some(os) = config.os.as_deref()
         && os != env::consts::OS
         && !(os == "unix" && cfg!(unix))
     {
@@ -37,49 +33,49 @@ pub fn module<'a>(name: &str, context: &'a Context) -> Option<Module<'a>> {
         return None;
     }
 
-    // Note: Forward config if `Module` ends up needing `config`
-    let mut module = Module::new(format!("custom.{name}"), config.description, None);
-
-    let mut is_match = context
-        .try_begin_scan()?
-        .set_extensions(&config.detect_extensions)
-        .set_files(&config.detect_files)
-        .set_folders(&config.detect_folders)
-        .is_match();
-
-    if !is_match {
-        is_match = match config.when {
-            Either::First(b) => b,
-            Either::Second(s) => exec_when(s, &config, context),
-        };
-
-        if !is_match {
-            return None;
-        }
+    let has_detection = !config.detect.is_empty();
+    if has_detection && !config.detect.is_match(context) {
+        return None;
     }
 
-    let variables_closure = |variable: &str| match variable {
-        "output" => {
-            let output = exec_command(config.command, context, &config)?;
-            let trimmed = output.trim();
-
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(Ok(trimmed.to_string()))
-            }
+    let enabled = match &config.when {
+        Some(CustomWhen::Bool(value)) => *value,
+        Some(CustomWhen::Command(when)) => {
+            run_custom_command(when, name, config, context).is_some()
         }
+        None => has_detection || config.command.is_some(),
+    };
+    if !enabled {
+        return None;
+    }
+
+    let output = match &config.command {
+        Some(command) => {
+            let output = run_custom_command(command, name, config, context)?.stdout;
+            if output.trim().is_empty() {
+                return None;
+            }
+            Some(output)
+        }
+        None => None,
+    };
+
+    // Note: Forward config if `Module` ends up needing `config`
+    let mut module = Module::new(format!("custom.{name}"), config.description.as_ref(), None);
+
+    let variables_closure = |variable: &str| match variable {
+        "output" => output.as_deref().map(str::trim).map(Ok),
         _ => None,
     };
 
-    let parsed = StringFormatter::new(config.format).and_then(|mut formatter| {
+    let parsed = StringFormatter::new(&config.format).and_then(|mut formatter| {
         formatter = formatter
             .map_meta(|var, _| match var {
-                "symbol" => Some(config.symbol),
+                "symbol" => Some(config.symbol.as_ref()),
                 _ => None,
             })
             .map_style(|variable| match variable {
-                "style" => Some(Ok(config.style)),
+                "style" => Some(Ok(config.style.as_ref())),
                 _ => None,
             });
 
@@ -101,24 +97,17 @@ pub fn module<'a>(name: &str, context: &'a Context) -> Option<Module<'a>> {
     Some(module)
 }
 
-/// Gets the TOML config for the custom module, handling the case where the module is not defined
-fn get_config<'a>(module_name: &str, context: &'a Context<'a>) -> Option<&'a toml::Value> {
-    struct DebugCustomModules<'tmp>(&'tmp toml::value::Table);
-
-    impl Debug for DebugCustomModules<'_> {
-        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.debug_list().entries(self.0.keys()).finish()
-        }
-    }
-
-    let config = context.config.get_custom_module_config(module_name);
+/// Gets the config for the custom module, handling the case where the module is not defined
+fn get_config<'a>(module_name: &str, context: &'a Context) -> Option<&'a CustomConfig> {
+    let modules = &context.config.typed.custom;
+    let config = modules.get(module_name);
 
     if config.is_some() {
         return config;
-    } else if let Some(modules) = context.config.get_custom_modules() {
+    } else if !modules.is_empty() {
         log::debug!(
             "top level format contains custom module {module_name:?}, but no configuration was provided. Configuration for the following modules were provided: {:?}",
-            DebugCustomModules(modules),
+            modules.keys().collect::<Vec<_>>(),
         );
     } else {
         log::debug!(
@@ -128,139 +117,57 @@ fn get_config<'a>(module_name: &str, context: &'a Context<'a>) -> Option<&'a tom
     None
 }
 
-/// Return the invoking shell, using `shell` and fallbacking in order to `STARSHIP_SHELL` and "sh"/"cmd"
-fn get_shell<'a, 'b>(
-    shell_args: &'b [&'a str],
-    context: &Context,
-) -> (std::borrow::Cow<'a, str>, &'b [&'a str]) {
-    if !shell_args.is_empty() {
-        (shell_args[0].into(), &shell_args[1..])
-    } else if let Some(env_shell) = context.get_env("STARSHIP_SHELL") {
-        (env_shell.into(), &[] as &[&str])
-    } else if cfg!(windows) {
-        // `/C` is added by `handle_shell`
-        ("cmd".into(), &[] as &[&str])
-    } else {
-        ("sh".into(), &[] as &[&str])
-    }
-}
-
-/// Attempt to run the given command in a shell by passing it as either `stdin` or an argument to `get_shell()`,
-/// depending on the configuration or by invoking a platform-specific fallback shell if `shell` is empty.
-fn shell_command(
-    cmd: &str,
+/// Run `cmd`, directly or in the configured `shell`, returning its output if it exits successfully.
+fn run_custom_command(
+    cmd: &CustomCommand,
+    name: &str,
     config: &CustomConfig,
     context: &Context,
-) -> Result<CommandOutput, CommandError> {
-    let (shell, shell_args) = get_shell(config.shell.0.as_ref(), context);
+) -> Option<CommandOutput> {
+    let result = match cmd {
+        CustomCommand::Direct(args) => {
+            let (program, args) = args.split_first()?;
+            let mut command = context.command(&**program);
+            command.args(args.iter().map(AsRef::<str>::as_ref));
+            run_command(&mut command, config)
+        }
+        CustomCommand::Shell(script) => {
+            let (shell, shell_args) = config.shell.0.split_first()?;
 
-    let mut command = context.command(shell.as_ref());
-    command.args(shell_args);
-    let use_stdin = config
-        .use_stdin
-        .unwrap_or_else(|| handle_shell(&mut command, &shell, shell_args));
-    let mut result = run_shell(&mut command, cmd, config, use_stdin);
+            let mut command = context.command(&**shell);
+            command.args(shell_args.iter().map(AsRef::<str>::as_ref));
+            if config.use_stdin {
+                command.stdin(&**script);
+            } else {
+                command.arg(&**script);
+            }
+            run_command(&mut command, config)
+        }
+    };
 
-    // Don't attempt to use fallback shell if the user specified a shell
-    if let Err(CommandError::NotFound) = result
-        && !shell_args.is_empty()
-    {
-        log::debug!("Unable to find STARSHIP_SHELL, falling back to fallback shell");
-
-        // Skip `handle_shell` and just set the shell and command
-        let (mut command, use_stdin) = if cfg!(windows) {
-            let mut command = context.command("cmd");
-            command.arg("/C");
-            (command, false)
-        } else {
-            let mut command = context.command("/usr/bin/env");
-            command.arg("sh");
-            (command, true)
-        };
-        result = run_shell(&mut command, cmd, config, use_stdin);
+    match result {
+        Ok(output) => Some(output),
+        Err(CommandError::TimedOut) => {
+            log::warn!(
+                "Command in module `custom.{name}` timed out. You can also set ignore_timeout to true for this module to allow it to keep executing."
+            );
+            None
+        }
+        Err(error) => {
+            log::debug!("Command in module `custom.{name}` failed: {error}");
+            None
+        }
     }
-
-    if let Err(CommandError::TimedOut) = result {
-        log::warn!(
-            "Executing custom command {cmd:?} timed out. You can also set ignore_timeout to true for this module to allow it to keep executing."
-        );
-    }
-
-    result
 }
 
-fn run_shell(
+fn run_command(
     command: &mut ContextCommand,
-    cmd: &str,
     config: &CustomConfig,
-    use_stdin: bool,
 ) -> Result<CommandOutput, CommandError> {
-    if use_stdin {
-        command.stdin(cmd);
-    } else {
-        command.arg(cmd);
-    }
     if config.ignore_timeout {
         command.no_timeout();
     }
     command.lossy_output().run()
-}
-
-/// Execute the given command capturing all output, and return whether it return 0
-fn exec_when(cmd: &str, config: &CustomConfig, context: &Context) -> bool {
-    log::trace!("Running '{cmd}'");
-
-    match shell_command(cmd, config, context) {
-        Ok(_) => true,
-        Err(error) => {
-            log::debug!("Condition '{cmd}' was not met: {error}");
-            false
-        }
-    }
-}
-
-/// Execute the given command, returning its output on success
-fn exec_command(cmd: &str, context: &Context, config: &CustomConfig) -> Option<String> {
-    log::trace!("Running '{cmd}'");
-
-    #[cfg(test)]
-    if cmd == "__starship_to_be_escaped" {
-        return Some("`to_be_escaped`".to_string());
-    }
-
-    shell_command(cmd, config, context)
-        .ok()
-        .map(|output| output.stdout)
-}
-
-/// If the specified shell refers to `PowerShell`, adds the arguments "-Command -" to the
-/// given command.
-/// Returns `false` if the shell expects scripts as arguments, `true` if as `stdin`.
-fn handle_shell(command: &mut ContextCommand, shell: &str, shell_args: &[&str]) -> bool {
-    let shell_exe = Path::new(shell).file_stem();
-    let no_args = shell_args.is_empty();
-
-    match shell_exe.and_then(std::ffi::OsStr::to_str) {
-        Some("pwsh" | "powershell") => {
-            if no_args {
-                command.arg("-NoProfile").arg("-Command").arg("-");
-            }
-            true
-        }
-        Some("cmd") => {
-            if no_args {
-                command.arg("/C");
-            }
-            false
-        }
-        Some("nu") => {
-            if no_args {
-                command.arg("-c");
-            }
-            false
-        }
-        _ => true,
-    }
 }
 
 #[cfg(test)]
@@ -269,6 +176,7 @@ mod tests {
 
     use crate::context::Shell;
     use crate::test::{COMMON_GIT_PROVIDERS, ModuleRenderer, fixture_repo};
+    use crate::utils::CommandOutput;
     use nu_ansi_term::Color;
     use std::fs::File;
     use std::io;
@@ -391,12 +299,14 @@ mod tests {
 
         let cat = if cfg!(windows) { "type" } else { "cat" };
         let cmd = format!("{cat} a.txt");
+        let shell = SHELL.to_vec();
 
         let actual = ModuleRenderer::new("custom.test")
             .path(dir.path())
             .config(toml::toml! {
                 [custom.test]
                 command = cmd
+                shell = shell
                 when = true
                 ignore_timeout = true
             })
@@ -416,6 +326,7 @@ mod tests {
 
         let cat = if cfg!(windows) { "type" } else { "cat" };
         let cmd = format!("{cat} a.txt");
+        let shell = SHELL.to_vec();
 
         let actual = ModuleRenderer::new("custom.test")
             .path(dir.path())
@@ -423,6 +334,7 @@ mod tests {
                 [custom.test]
                 format = "test"
                 when = cmd
+                shell = shell
                 ignore_timeout = true
             })
             .collect();
@@ -431,6 +343,36 @@ mod tests {
         assert_eq!(expected, actual);
 
         dir.close()
+    }
+
+    #[test]
+    fn scripts_are_arguments_by_default() {
+        for (shell, expected) in [
+            (vec!["sh"], "sh -c script"),
+            (vec!["/bin/bash"], "/bin/bash --noprofile --norc -c script"),
+            (vec!["zsh"], "zsh -f -c script"),
+            (vec!["fish"], "fish --no-config -c script"),
+            (vec!["pwsh"], "pwsh -NoProfile -Command script"),
+            (
+                vec!["powershell.exe"],
+                "powershell.exe -NoProfile -Command script",
+            ),
+            (vec!["cmd"], "cmd /D /C script"),
+            (vec!["nu"], "nu --no-config-file -c script"),
+            (vec!["other", "--eval"], "other --eval script"),
+            (vec!["bash", "--norc", "-c"], "bash --norc -c script"),
+        ] {
+            let actual = ModuleRenderer::new("custom.test")
+                .cmd(expected, mock_output("ok"))
+                .config(toml::toml! {
+                    [custom.test]
+                    format = "$output"
+                    shell = shell
+                    command = "script"
+                })
+                .collect();
+            assert_eq!(actual.as_deref(), Some("ok"), "{expected}");
+        }
     }
 
     #[test]
@@ -639,6 +581,172 @@ mod tests {
         dir.close()
     }
 
+    fn mock_output(stdout: &str) -> Option<CommandOutput> {
+        Some(CommandOutput {
+            stdout: stdout.to_string(),
+            stderr: String::new(),
+        })
+    }
+
+    #[test]
+    fn direct_command_and_when_need_no_shell() {
+        let actual = ModuleRenderer::new("custom.test")
+            .cmd("starship-test-when a b", mock_output(""))
+            .cmd("starship-test-command c d", mock_output("out\n"))
+            .config(toml::toml! {
+                [custom.test]
+                format = "$output"
+                command = ["starship-test-command", "c", "d"]
+                when = ["starship-test-when", "a", "b"]
+            })
+            .collect();
+        assert_eq!(Some("out".to_string()), actual);
+    }
+
+    #[test]
+    fn direct_command_runs_a_real_program() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let actual = ModuleRenderer::new("custom.test")
+            .path(dir.path())
+            .config(toml::toml! {
+                [custom.test]
+                format = "$output"
+                command = ["git", "--version"]
+                ignore_timeout = true
+            })
+            .collect();
+        assert!(actual.is_some_and(|output| output.starts_with("git version")));
+        dir.close()
+    }
+
+    #[test]
+    fn failed_or_blank_command_hides_the_module() {
+        for output in [None, mock_output(""), mock_output(" \n\t")] {
+            let actual = ModuleRenderer::new("custom.test")
+                .cmd("starship-test-command", output)
+                .config(toml::toml! {
+                    [custom.test]
+                    symbol = "S "
+                    format = "literal $symbol"
+                    command = ["starship-test-command"]
+                    when = true
+                })
+                .collect();
+            assert_eq!(None, actual);
+        }
+    }
+
+    #[test]
+    fn string_commands_require_shell() {
+        for config in [
+            toml::toml! {
+                [custom.test]
+                format = "test"
+                command = "echo test"
+            },
+            toml::toml! {
+                [custom.test]
+                format = "test"
+                when = "true"
+            },
+        ] {
+            let actual = ModuleRenderer::new("custom.test")
+                .env("STARSHIP_SHELL", "starship-test-shell")
+                .cmd("starship-test-shell", mock_output("test"))
+                .config(config)
+                .collect();
+            assert_eq!(None, actual);
+        }
+    }
+
+    #[test]
+    fn detect_files_gates_command() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let render = || {
+            ModuleRenderer::new("custom.test")
+                .path(dir.path())
+                .cmd("starship-test-command", mock_output("out"))
+                .config(toml::toml! {
+                    [custom.test]
+                    format = "$output"
+                    command = ["starship-test-command"]
+                    detect_files = ["marker"]
+                })
+                .collect()
+        };
+
+        assert_eq!(None, render());
+        File::create(dir.path().join("marker"))?.sync_all()?;
+        assert_eq!(Some("out".to_string()), render());
+
+        dir.close()
+    }
+
+    #[test]
+    fn detect_env_vars() {
+        let render = || {
+            ModuleRenderer::new("custom.test").config(toml::toml! {
+                [custom.test]
+                format = "test"
+                detect_env_vars = ["STARSHIP_TEST_VAR"]
+            })
+        };
+
+        assert_eq!(None, render().collect());
+        let actual = render().env("STARSHIP_TEST_VAR", "1").collect();
+        assert_eq!(Some("test".to_string()), actual);
+    }
+
+    #[test]
+    fn detection_and_when_must_both_match() {
+        let render = |detected, when| {
+            let renderer = ModuleRenderer::new("custom.test")
+                .cmd("starship-test-when", when)
+                .config(toml::toml! {
+                    [custom.test]
+                    format = "test"
+                    detect_env_vars = ["STARSHIP_TEST_VAR"]
+                    when = ["starship-test-when"]
+                });
+            let renderer = if detected {
+                renderer.env("STARSHIP_TEST_VAR", "1")
+            } else {
+                renderer
+            };
+            renderer.collect()
+        };
+
+        assert_eq!(None, render(false, mock_output("")));
+        assert_eq!(None, render(true, None));
+        assert_eq!(Some("test".to_string()), render(true, mock_output("")));
+    }
+
+    #[test]
+    fn empty_config_or_command_is_hidden() {
+        for config in [
+            toml::toml! {
+                [custom.test]
+                format = "test"
+            },
+            toml::toml! {
+                [custom.test]
+                format = "test"
+                command = []
+                when = true
+            },
+            toml::toml! {
+                [custom.test]
+                format = "test"
+                command = ""
+                shell = ["sh"]
+                when = true
+            },
+        ] {
+            let actual = ModuleRenderer::new("custom.test").config(config).collect();
+            assert_eq!(None, actual);
+        }
+    }
+
     #[test]
     fn disabled() {
         let actual = ModuleRenderer::new("custom.test")
@@ -701,10 +809,9 @@ mod tests {
             .config(toml::toml! {
                 [custom.test]
                 format = "$output"
-                command = "__starship_to_be_escaped"
-                when = true
-                ignore_timeout = true
+                command = ["starship-test-command"]
             })
+            .cmd("starship-test-command", mock_output("`to_be_escaped`"))
             .shell(Shell::Bash)
             .collect();
         let expected = Some("\\\\`to_be_escaped\\\\`".to_string());
@@ -722,11 +829,10 @@ mod tests {
             .config(toml::toml! {
                 [custom.test]
                 format = "$output"
-                command = "__starship_to_be_escaped"
-                when = true
-                ignore_timeout = true
+                command = ["starship-test-command"]
                 unsafe_no_escape = true
             })
+            .cmd("starship-test-command", mock_output("`to_be_escaped`"))
             .shell(Shell::Bash)
             .collect();
         let expected = Some("`to_be_escaped`".to_string());

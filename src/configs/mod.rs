@@ -345,8 +345,7 @@ pub struct FullConfig<'a> {
     #[serde(borrow)]
     xmake: xmake::XMakeConfig<'a>,
     zig: LazyConfig<zig::ZigConfig>,
-    #[serde(borrow)]
-    custom: IndexMap<String, custom::CustomConfig<'a>>,
+    custom: IndexMap<String, custom::CustomConfig>,
 }
 
 #[cfg(test)]

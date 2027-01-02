@@ -7836,12 +7836,24 @@
           "default": ""
         },
         "command": {
-          "type": "string",
-          "default": ""
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomCommand"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "when": {
-          "$ref": "#/$defs/Either2",
-          "default": false
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomWhen"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "require_repo": {
           "type": "boolean",
@@ -7863,14 +7875,14 @@
           "type": "boolean",
           "default": false
         },
-        "detect_files": {
+        "detect_extensions": {
           "type": "array",
           "items": {
             "type": "string"
           },
           "default": []
         },
-        "detect_extensions": {
+        "detect_files": {
           "type": "array",
           "items": {
             "type": "string"
@@ -7884,6 +7896,13 @@
           },
           "default": []
         },
+        "detect_env_vars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
         "os": {
           "type": [
             "string",
@@ -7891,10 +7910,8 @@
           ]
         },
         "use_stdin": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean",
+          "default": false
         },
         "ignore_timeout": {
           "type": "boolean",
@@ -7907,13 +7924,30 @@
       },
       "additionalProperties": false
     },
-    "Either2": {
+    "CustomCommand": {
+      "description": "A command to execute for a custom module.",
+      "anyOf": [
+        {
+          "description": "A script executed by the explicitly configured `shell`",
+          "type": "string"
+        },
+        {
+          "description": "A program and its arguments, executed without a shell",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "CustomWhen": {
+      "description": "Condition controlling whether a custom module is shown.",
       "anyOf": [
         {
           "type": "boolean"
         },
         {
-          "type": "string"
+          "$ref": "#/$defs/CustomCommand"
         }
       ]
     }

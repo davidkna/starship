@@ -1,4 +1,5 @@
 use crate::configs::Palette;
+use crate::configs::custom::CustomConfig;
 use crate::context::{Context, Detected};
 
 use crate::utils;
@@ -8,6 +9,7 @@ pub use crate::utils::serde::{
     ConfigFragment, InPlaceSeed, LazyConfig, StarshipConfig, StaticDefault, ValueDeserializer,
     ValueRef,
 };
+use indexmap::IndexMap;
 use nu_ansi_term::Color;
 use serde::{
     Deserialize, Deserializer, Serialize, de::Error as SerdeError, de::value::Error as ValueError,
@@ -375,6 +377,14 @@ impl DetectConfig {
         self
     }
 
+    /// Returns whether no detection rules are configured.
+    pub fn is_empty(&self) -> bool {
+        self.detect_extensions.is_empty()
+            && self.detect_files.is_empty()
+            && self.detect_folders.is_empty()
+            && self.detect_env_vars.is_empty()
+    }
+
     /// Returns whether the current directory in `context` matches the file, extension, and folder rules.
     pub fn is_dir_match(&self, context: &Context) -> bool {
         context.dir_contents().is_ok_and(|dir| {
@@ -460,7 +470,7 @@ pub enum Either<A, B> {
 
 /// A wrapper around `Vec<T>` that implements `ModuleConfig`, and either
 /// accepts a value of type `T` or a list of values of type `T`.
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct VecOr<T>(pub Vec<T>);
 
 impl<'de, T> Deserialize<'de> for VecOr<T>
@@ -504,6 +514,8 @@ macro_rules! define_typed_modules {
         #[derive(Debug, Default)]
         pub struct TypedModules {
             $(pub $name: LazyConfig<$ty>,)*
+            pub custom: IndexMap<String, CustomConfig>,
+            pub custom_disabled: bool,
         }
 
         impl TypedModules {
@@ -511,6 +523,7 @@ macro_rules! define_typed_modules {
             pub fn is_module_disabled(&self, name: &str) -> Option<bool> {
                 match name {
                     $(stringify!($name) => Some(self.$name.disabled),)*
+                    "custom" => Some(self.custom_disabled),
                     _ => None,
                 }
             }
@@ -524,6 +537,12 @@ macro_rules! define_typed_modules {
                         map.next_value_seed(InPlaceSeed(&mut self.$name))?;
                         Ok(true)
                     })*
+                    "custom" => {
+                        let (disabled, modules) = load_custom_modules(map.next_value()?);
+                        self.custom = modules;
+                        self.custom_disabled = disabled;
+                        Ok(true)
+                    }
                     _ => Ok(false),
                 }
             }
@@ -535,10 +554,50 @@ macro_rules! define_typed_modules {
                         typed.$name = LazyConfig::<$ty>::load(&val);
                     }
                 )*
+                if let Some(val) = table.remove("custom") {
+                    let (disabled, modules) = load_custom_modules(val);
+                    typed.custom = modules;
+                    typed.custom_disabled = disabled;
+                }
                 typed
             }
         }
     };
+}
+
+/// Load the `[custom]` table, skipping invalid entries instead of rejecting the whole config.
+pub(crate) fn load_custom_modules(value: Value) -> (bool, IndexMap<String, CustomConfig>) {
+    let Value::Table(mut table) = value else {
+        log::warn!("Failed to load config value: `custom` is not a table");
+        return (false, IndexMap::new());
+    };
+
+    let disabled = match table.get("disabled") {
+        Some(Value::Boolean(disabled)) => {
+            let disabled = *disabled;
+            table.remove("disabled");
+            disabled
+        }
+        _ => false,
+    };
+
+    let modules = table
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let mut config = CustomConfig::default();
+            // Dropping a malformed condition could run the command on every prompt.
+            if let Err(err) = config.deserialize_in_place_strict(value) {
+                log::warn!("Skipping `custom.{name}`: {err}");
+                return None;
+            }
+            if let Err(err) = config.prepare(&name) {
+                log::warn!("Skipping `custom.{name}`: {err}");
+                return None;
+            }
+            Some((name, config))
+        })
+        .collect();
+    (disabled, modules)
 }
 
 define_typed_modules! {
@@ -736,19 +795,6 @@ impl StarshipConfig {
         value
     }
 
-    /// Get the subset of the table for a custom module by its name
-    pub fn get_custom_module_config(&self, module_name: &str) -> Option<&Value> {
-        let module_config = self.get_config(&["custom", module_name]);
-        if module_config.is_some() {
-            log::debug!("Custom config found for \"{module_name}\": {module_config:?}");
-        }
-        module_config
-    }
-
-    /// Get the table of all the registered custom modules, if any
-    pub fn get_custom_modules(&self) -> Option<&toml::value::Table> {
-        self.get_config(&["custom"])?.as_table()
-    }
     /// Get the table of all the registered `env_var` modules, if any
     pub fn get_env_var_modules(&self) -> Option<&toml::value::Table> {
         self.get_config(&["env_var"])?.as_table()
@@ -1031,6 +1077,7 @@ fn get_palette<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::configs::custom::CustomCommand;
     use nu_ansi_term::Style as AnsiStyle;
 
     // Small wrapper to allow deserializing Style without a struct with #[serde(deserialize_with=)]
@@ -2223,6 +2270,71 @@ mod tests {
             Value::Array(vec![Value::String("Cargo.toml".into())])
         );
         assert_eq!(serialized["zig"]["symbol"], Value::String("ZIG ".into()));
+    }
+
+    #[test]
+    fn invalid_custom_modules_are_skipped_individually() {
+        let parsed = StarshipConfig::from_toml_str(
+            r#"
+            [custom]
+            stray = "not a table"
+
+            [custom.z]
+            command = ["prog", "arg"]
+            detect_files = ["marker"]
+
+            [custom.typo]
+            command = ["prog"]
+            detect_file = ["marker"]
+
+            [custom.invalid_disabled]
+            command = ["prog"]
+            disabled = "true"
+
+            [custom.invalid_when]
+            command = ["prog"]
+            when = 42
+
+            [custom.invalid_detect]
+            command = ["prog"]
+            detect_files = "marker"
+
+            [custom.empty_program]
+            command = ["", "arg"]
+
+            [custom.empty_when]
+            when = []
+
+            [custom.no_shell]
+            command = "script"
+
+            [custom.empty_shell]
+            when = "test"
+            shell = ""
+
+            [custom.unknown_shell]
+            when = "test"
+            shell = "other"
+
+            [custom.a]
+            command = "script"
+            shell = "sh"
+            "#,
+        )
+        .unwrap();
+
+        let custom = &parsed.typed.custom;
+        assert_eq!(custom.keys().collect::<Vec<_>>(), ["z", "a"]);
+        assert_eq!(
+            custom["z"].command,
+            Some(CustomCommand::Direct(vec!["prog".into(), "arg".into()]))
+        );
+        assert!(!custom["z"].disabled);
+        assert_eq!(
+            custom["a"].command,
+            Some(CustomCommand::Shell("script".into()))
+        );
+        assert!(!parsed.config.unwrap().contains_key("custom"));
     }
 
     #[test]

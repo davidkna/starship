@@ -1,143 +1,151 @@
 # Custom commands
 
-The `custom` modules show the output of some arbitrary commands.
+A custom module can display a command's output or a fixed message.
 
-These modules will be shown if any of the following conditions are met:
+```toml
+[custom.git-email]
+command = ["git", "config", "user.email"]
+require_repo = true
+```
 
-- The current directory contains a file whose name is in `detect_files`
-- The current directory contains a directory whose name is in `detect_folders`
-- The current directory contains a file whose extension is in `detect_extensions`
-- The `when` command returns 0
-- The current Operating System (std::env::consts::OS) matches with `os` field if defined.
+Starship runs the first item in the array as a program and passes the remaining
+items as arguments. For pipes, redirects, variables or shell builtins, use a
+string and specify the [shell](#custom-command-shell).
 
-> [!WARNING]
-> The legacy `files`, `extensions`, and `directories` options have been removed.
-> Use `detect_files`, `detect_extensions`, and `detect_folders` instead.
+```toml
+[custom.greeting]
+command = 'echo "Hello, $USER"'
+shell = "sh"
+```
 
-> [!TIP]
-> Multiple custom modules can be defined by using a `.`.
+> [!IMPORTANT]
+> Commands run in a separate process, even if you set `shell` to the shell
+> you're using. Exported environment variables carry over. Don't rely on
+> aliases, functions or local variables from your interactive session.
 
-> [!TIP]
-> The order in which custom modules are shown can be individually set by including
-> `${custom.foo}` in the top level `format` (as it includes a dot, you need to use `${...}`).
-> By default, the `custom` module will simply show all custom modules in the order they were defined.
+### When a module appears
 
-> [!TIP]
-> [Issue #1252](https://github.com/starship/starship/discussions/1252) contains examples of custom modules.
-> If you have an interesting example not covered there, feel free to share it there!
+By default, Starship runs `command` on every prompt that includes the module.
+Use these options to limit when it runs:
 
-> [!WARNING]
-> If `unsafe_no_escape` is enabled or prior to starship v1.20 command output is printed unescaped to the prompt.
->
-> By default (`unsafe_no_escape = false`), Starship escapes shell-interpretable characters in command output and shows
-> its terminal control characters as text, such as `^[` for an escape, keeping only line breaks, tabs, SGR styling
-> sequences (`\e[...m`) and `http(s)` hyperlinks (`\e]8;;https://...\e\\`) as they are.
->
-> When `unsafe_no_escape` is enabled, whatever output the command generates is printed unmodified in the prompt. This means if the output
-> contains shell-specific interpretable sequences or terminal control sequences, they could be interpreted on display.
-> Depending on the shell, this can mean that e.g. strings enclosed by backticks are executed by the shell.
-> Such sequences are usually shell specific, e.g. you can write a command module that writes bash sequences,
-> e.g. `\h`, but this module will not work in a fish or zsh shell.
->
-> Format strings can also contain shell specific prompt sequences, e.g.
-> [Bash](https://www.gnu.org/software/bash/manual/html_node/Controlling-the-Prompt.html),
-> [Zsh](https://zsh.sourceforge.io/Doc/Release/Prompt-Expansion.html).
+1. `os` and `require_repo` restrict the operating system and working directory.
+2. If you set any `detect_*` rules, detection must succeed.
+3. Starship checks `when` last. It must be `true` or a command that exits with
+   status 0. `when = false` always hides the module.
+
+For example, this label appears only in directories containing `Cargo.toml`
+where Git reports no unstaged changes to tracked files:
+
+```toml
+[custom.clean]
+detect_files = ["Cargo.toml"]
+when = ["git", "diff", "--quiet"]
+format = "[no unstaged changes](green) "
+```
+
+For a fixed label, omit `command` and set a detection rule or `when`. Use
+`when = true` to always show it.
+
+```toml
+[custom.label]
+when = true
+format = "[local](green) "
+```
+
+If you set `command`, Starship runs it even when `format` omits `$output`.
+A nonzero exit status or blank output hides the entire module, including its symbol.
+
+### Ordering
+
+`$custom` shows modules in the order you defined them. To position one separately,
+use its full name in braces in the top-level `format`. For example,
+`format = '${custom.label}$directory$custom'` puts the label before the directory
+and all remaining custom modules after it.
 
 ### Options
 
-| Option              | Default                         | Description                                                                                                                                                                                                                                                                                   |
-| ------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`           | `''`                            | The command whose output should be printed. The command will be passed on stdin to the shell.                                                                                                                                                                                                 |
-| `when`              | `false`                         | Either a boolean value (`true` or `false`, without quotes) or a string shell command used as a condition to show the module. In case of a string, the module will be shown if the `shell` returns a `0` status code from executing it.                                                        |
-| `require_repo`      | `false`                         | If `true`, the module will only be shown in paths containing a (git) repository. This option alone is not sufficient display condition in absence of other options.                                                                                                                           |
-| `shell`             |                                 | [See below](#custom-command-shell)                                                                                                                                                                                                                                                            |
-| `description`       | `'<custom config>'`             | The description of the module that is shown when running `starship explain`.                                                                                                                                                                                                                  |
-| `unsafe_no_escape`  | `false`                         | When set, command output is not escaped of characters that could be interpreted by the shell, and keeps its terminal control characters.                                                                                                                                                      |
-| `detect_files`      | `[]`                            | The files that will be searched in the working directory for a match.                                                                                                                                                                                                                         |
-| `detect_folders`    | `[]`                            | The directories that will be searched in the working directory for a match.                                                                                                                                                                                                                   |
-| `detect_extensions` | `[]`                            | The extensions that will be searched in the working directory for a match.                                                                                                                                                                                                                    |
-| `symbol`            | `''`                            | The symbol used before displaying the command output.                                                                                                                                                                                                                                         |
-| `style`             | `'bold green'`                  | The style for the module.                                                                                                                                                                                                                                                                     |
-| `format`            | `'[$symbol($output )]($style)'` | The format for the module.                                                                                                                                                                                                                                                                    |
-| `disabled`          | `false`                         | Disables this `custom` module.                                                                                                                                                                                                                                                                |
-| `os`                |                                 | Operating System name on which the module will be shown (unix, linux, macos, windows, ... ) [See possible values](https://doc.rust-lang.org/std/env/consts/constant.OS.html).                                                                                                                 |
-| `use_stdin`         |                                 | An optional boolean value that overrides whether commands should be forwarded to the shell via the standard input or as an argument. If unset standard input is used by default, unless the shell does not support it (cmd, nushell). Setting this disables shell-specific argument handling. |
-| `ignore_timeout`    | `false`                         | Ignore global `command_timeout` setting and keep running external commands, no matter how long they take.                                                                                                                                                                                     |
+| Option              | Default                         | Description                                                                                                                           |
+| ------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`           | unset                           | Program and arguments as an array, or a script as a string.                                                                           |
+| `when`              | unset                           | Boolean or command. Only the exit status matters.                                                                                     |
+| `require_repo`      | `false`                         | Only show the module inside a Git repository.                                                                                         |
+| `shell`             | unset                           | Required for string commands in either `command` or `when`.                                                                           |
+| `description`       | `'<custom config>'`             | Description shown by `starship explain`.                                                                                              |
+| `unsafe_no_escape`  | `false`                         | Insert output without [escaping](#custom-output-escaping).                                                                            |
+| `detect_files`      | `[]`                            | File names in the current directory.                                                                                                  |
+| `detect_folders`    | `[]`                            | Folder names in the current directory.                                                                                                |
+| `detect_extensions` | `[]`                            | File extensions in the current directory.                                                                                             |
+| `detect_env_vars`   | `[]`                            | Match a set variable. A set variable prefixed with `!` vetoes detection. With only negated names, detection succeeds if none are set. |
+| `symbol`            | `''`                            | Value of `$symbol`.                                                                                                                   |
+| `style`             | `'green bold'`                  | Value of `$style` in style strings.                                                                                                   |
+| `format`            | `'[$symbol($output )]($style)'` | Module format. `$output` contains stdout with surrounding whitespace removed.                                                         |
+| `disabled`          | `false`                         | Disable this module.                                                                                                                  |
+| `os`                | unset                           | Restrict to an [operating system](https://doc.rust-lang.org/std/env/consts/constant.OS.html) or use `unix` for all Unix-like systems. |
+| `use_stdin`         | `false`                         | Pass scripts on stdin (`true`) or as the last shell argument (`false`).                                                               |
+| `ignore_timeout`    | `false`                         | Let commands run past `command_timeout`.                                                                                              |
 
-### Variables
+### Custom command shell {#custom-command-shell}
 
-| Variable | Description                            |
-| -------- | -------------------------------------- |
-| output   | The output of `command` run in `shell` |
-| symbol   | Mirrors the value of option `symbol`   |
-| style\*  | Mirrors the value of option `style`    |
+`shell` accepts a program name or an array containing the program and its arguments.
+It applies only to string commands.
 
-*: This variable can only be used as a part of a style string
+Starship appends the script as the last argument. If you give only the shell
+name or path, Starship adds these flags:
 
-#### Custom command shell {#custom-command-shell}
+| Shell                | Flags                   |
+| -------------------- | ----------------------- |
+| `sh`, `dash`, `ksh`  | `-c`                    |
+| `bash`               | `--noprofile --norc -c` |
+| `zsh`                | `-f -c`                 |
+| `fish`               | `--no-config -c`        |
+| `nu`                 | `--no-config-file -c`   |
+| `powershell`, `pwsh` | `-NoProfile -Command`   |
+| `cmd`                | `/D /C`                 |
 
-`shell` accepts a non-empty list of strings, where:
+For other shells, include the flags yourself. If you supply any arguments,
+Starship uses them exactly as given. For example, `shell = ["fish", "-c"]`
+allows fish to load its configuration.
 
-- The first string is the path to the shell to use to execute the command.
-- Other following arguments are passed to the shell.
-
-If unset, it will fallback to STARSHIP_SHELL and then to 'sh' on Linux, and 'cmd /C' on Windows.
-
-The `command` (and `when`, if applicable) will be passed in on stdin.
-
-If `shell` is not given or only contains one element and Starship detects PowerShell will be used,
-the following arguments will automatically be added: `-NoProfile -Command -`.
-If `shell` is not given or only contains one element and Starship detects Cmd will be used,
-the following argument will automatically be added: `/C` and `stdin` will be set to `false`.
-If `shell` is not given or only contains one element and Starship detects Nushell will be used,
-the following arguments will automatically be added: `-c` and `stdin` will be set to `false`.
-This behavior can be avoided by explicitly passing arguments to the shell, e.g.
+Command arguments may be visible in process listings. To send a script over
+stdin instead, set `use_stdin = true` and configure the shell to read stdin:
 
 ```toml
-shell = ['pwsh', '-Command', '-']
+[custom.time]
+command = "Get-Date -Format HH:mm"
+shell = ["pwsh", "-NoProfile", "-Command", "-"]
+use_stdin = true
 ```
+
+With stdin, Starship omits `-c` and adds `-` after PowerShell's `-Command`.
+For `cmd` and `nu`, supply your own arguments if you use stdin.
+
+Some startup files can still run, such as the file named by `BASH_ENV`.
+Avoid starting Starship in these files, which can cause an infinite loop.
+
+### Output escaping {#custom-output-escaping}
+
+Starship escapes shell metacharacters and displays terminal control characters as
+text. It preserves line breaks, tabs, SGR styling and HTTP(S) hyperlinks.
 
 > [!WARNING]
-> Make sure your custom shell configuration exits gracefully
->
-> If you set a custom command, make sure that the default Shell used by starship
-> will properly execute the command with a graceful exit (via the `shell`
-> option).
->
-> For example, PowerShell requires the `-Command` parameter to execute a one
-> liner. Omitting this parameter might throw starship into a recursive loop
-> where the shell might try to load a full profile environment with starship
-> itself again and hence re-execute the custom command, getting into a never
-> ending loop.
->
-> Parameters similar to `-NoProfile` in PowerShell are recommended for other
-> shells as well to avoid extra loading time of a custom profile on every
-> starship invocation.
->
-> Automatic detection of shells and proper parameters addition are currently
-> implemented, but it's possible that not all shells are covered.
-> [Please open an issue](https://github.com/starship/starship/issues/new/choose)
-> with shell details and starship configuration if you hit such scenario.
+> Only set `unsafe_no_escape = true` if you trust the output. Your shell may execute
+> parts of it, such as text between backticks, when displaying the prompt.
 
-### Example
+### Migrating to v2
 
-```toml
-# ~/.config/starship.toml
+- Set `shell` for string commands or switch to arrays. Starship no longer picks a
+  shell from `STARSHIP_SHELL` or the operating system.
+- Scripts now default to a command-line argument. If you supplied shell flags
+  for stdin, set `use_stdin = true` or change the flags to accept an argument.
+- If you used both detection and `when`, both must now pass. Previously either
+  could show the module.
+- A command without detection or `when` now runs by default. Set `disabled = true`
+  to keep it inactive.
+- A failed or blank command now hides the entire module. For a label that depends
+  only on exit status, move the command to `when`.
+- Replace `files`, `extensions` and `directories` with `detect_files`,
+  `detect_extensions` and `detect_folders`. Starship skips a custom module with
+  unknown keys or invalid configuration and continues loading the others.
 
-[custom.foo]
-command = 'echo foo' # shows output of command
-detect_files = ['foo'] # can specify filters but wildcards are not supported
-when = ''' test "$HOME" = "$PWD" '''
-format = ' transcending [$output]($style)'
-
-[custom.time]
-command = 'time /T'
-detect_extensions = ['pst'] # filters *.pst files
-shell = ['pwsh.exe', '-NoProfile', '-Command', '-']
-
-[custom.time-as-arg]
-command = 'time /T'
-detect_extensions = ['pst'] # filters *.pst files
-shell = ['pwsh.exe', '-NoProfile', '-Command']
-use_stdin = false
-```
+See [community examples](https://github.com/starship/starship/discussions/1252)
+for more ideas.

@@ -238,6 +238,7 @@ mod tests {
             _ => fixture_repo(fixture)?,
         };
 
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
         let config = toml::toml! {
             [vcs]
             order = [vcs_name]
@@ -251,6 +252,7 @@ mod tests {
             // Inserting the `custom.test` module to have something printed that we control
             [custom.test]
             command = "echo test"
+            shell = shell
             when = true
         };
 

@@ -411,7 +411,7 @@ impl<'a> Plan<'a> {
                         plan.expand(name, context, explicit);
                     }
                 }
-            } else if variable != "custom" || !context.is_module_disabled_in_config("custom") {
+            } else {
                 plan.expand(variable, context, explicit);
             }
             plan.ranges.insert(variable, start..plan.names.len());
@@ -420,7 +420,20 @@ impl<'a> Plan<'a> {
     }
 
     fn expand(&mut self, name: &'a str, context: &Context, explicit: &BTreeSet<String>) {
-        if matches!(name, "custom" | "env_var") {
+        if name == "custom" {
+            if context.config.typed.custom_disabled {
+                return;
+            }
+            for (key, config) in &context.config.typed.custom {
+                if config.disabled {
+                    continue;
+                }
+                let child = format!("custom.{key}");
+                if !explicit.contains(&child) {
+                    self.names.push(child.into());
+                }
+            }
+        } else if name == "env_var" {
             if let Some(table) = context
                 .config
                 .get_config(&[name])
@@ -865,6 +878,25 @@ mod test {
         let (_, names) = load_formatter_and_modules(&context);
         assert_eq!(Plan::new(&context, &names, &names).names, ["custom.a"]);
         assert_eq!(get_prompt(&context), "\na");
+    }
+
+    #[test]
+    fn all_skips_disabled_custom_group() {
+        let context = default_context().set_config(toml::toml! {
+            format = "$all${custom.a}"
+            [custom]
+            disabled = true
+            [custom.a]
+            when = true
+            format = "a"
+            [custom.b]
+            when = true
+            format = "b"
+        });
+        let (_, names) = load_formatter_and_modules(&context);
+        let plan = Plan::new(&context, &names, &names);
+        assert!(plan.names.iter().any(|name| name == "custom.a"));
+        assert!(!plan.names.iter().any(|name| name == "custom.b"));
     }
 
     #[test]

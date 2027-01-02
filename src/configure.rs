@@ -81,11 +81,22 @@ pub fn print_configuration(context: &Context, use_default: bool, paths: &[String
         toml::value::Value::try_from(default_config).unwrap()
     } else {
         // Get config as toml::Value
-        let user_config = get_configuration(context);
+        let mut user_config = get_configuration(context);
+        // Use the same per-module validation and group switch as the prompt.
+        let custom = user_config.remove("custom");
         // Convert into FullConfig and fill in default values
         let user_config = crate::configs::FullConfig::load(&user_config);
         // Convert back to Value because toml can't serialize FullConfig directly
-        toml::value::Value::try_from(user_config).unwrap()
+        let mut config = toml::Value::try_from(user_config).unwrap();
+        if let Some(custom) = custom {
+            let (disabled, modules) = crate::config::load_custom_modules(custom);
+            let mut table = toml::Table::try_from(modules).unwrap();
+            if disabled {
+                table.insert("disabled".into(), true.into());
+            }
+            config["custom"] = toml::Value::Table(table);
+        }
+        config
     };
 
     println!("# Warning: This config does not include keys that have an unset value\n");
@@ -108,13 +119,21 @@ pub fn print_configuration(context: &Context, use_default: bool, paths: &[String
 
         // Unwrapping is fine because config is based on FullConfig
         let custom_modules = config.get("custom").unwrap().as_table().unwrap();
-        if !use_default && !custom_modules.is_empty() {
+        let mut expansion = String::new();
+        if custom_modules
+            .get("disabled")
+            .and_then(toml::Value::as_bool)
+            != Some(true)
+        {
+            for (name, module) in custom_modules {
+                if module.get("disabled").and_then(toml::Value::as_bool) != Some(true) {
+                    let _ = write!(expansion, "${{custom.{name}}}");
+                }
+            }
+        }
+        if !expansion.is_empty() {
             println!(
-                "# $custom (excluding any modules already listed in `format`) is shorthand for {}",
-                custom_modules.keys().fold(String::new(), |mut output, b| {
-                    let _ = write!(output, "${{custom.{b}}}");
-                    output
-                })
+                "# $custom (excluding any modules already listed in `format`) is shorthand for {expansion}"
             );
         }
     }
@@ -751,6 +770,31 @@ mod tests {
     const PRINT_CONFIG_DEFAULT: &str = "[custom]";
     const PRINT_CONFIG_HOME: &str = "[custom.home]";
     const PRINT_CONFIG_ENV: &str = "[custom.STARSHIP_CONFIG]";
+
+    #[test]
+    fn print_configuration_preserves_valid_custom_modules() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let context = setup_config(&dir, false, StarshipConfigEnvScenario::ExistingFile)?;
+        std::fs::write(
+            dir.path().join("env.toml"),
+            r#"
+            [custom]
+            disabled = true
+            [custom.bad]
+            when = 42
+            [custom.good]
+            when = true
+            format = "good"
+            "#,
+        )?;
+        let printed = print_configuration(&context, false, &["custom".to_string()]);
+        let table: toml::Table = toml::from_str(&printed).unwrap();
+        let custom = table["custom"].as_table().unwrap();
+        assert_eq!(custom["disabled"].as_bool(), Some(true));
+        assert_eq!(custom["good"]["format"].as_str(), Some("good"));
+        assert!(!custom.contains_key("bad"));
+        dir.close()
+    }
 
     #[test]
     fn print_configuration_scenarios() -> io::Result<()> {

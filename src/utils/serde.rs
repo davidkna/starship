@@ -381,7 +381,15 @@ pub trait ConfigFragment<'de>: Sized {
         &mut self,
         deserializer: D,
     ) -> Result<(), D::Error> {
-        deserialize_fragment_in_place(self, deserializer, false)
+        deserialize_fragment_in_place(self, deserializer, FieldErrors::AllowUnknown)
+    }
+
+    /// Reject unknown fields too, so a misspelled condition cannot enable a command.
+    fn deserialize_in_place_strict<D: Deserializer<'de>>(
+        &mut self,
+        deserializer: D,
+    ) -> Result<(), D::Error> {
+        deserialize_fragment_in_place(self, deserializer, FieldErrors::Reject)
     }
 
     /// Like [`Self::deserialize_in_place`], but recovers from per-field deserialization errors
@@ -393,7 +401,7 @@ pub trait ConfigFragment<'de>: Sized {
         &mut self,
         deserializer: D,
     ) -> Result<(), D::Error> {
-        deserialize_fragment_in_place(self, deserializer, true)
+        deserialize_fragment_in_place(self, deserializer, FieldErrors::Warn)
     }
 
     /// Parse a single TOML string directly into `Self` without building `toml::Value`.
@@ -528,10 +536,17 @@ impl<'de, T: Default + ConfigFragment<'de>> Deserialize<'de> for LazyConfig<T> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum FieldErrors {
+    Reject,
+    AllowUnknown,
+    Warn,
+}
+
 fn deserialize_fragment_in_place<'de, T, D>(
     target: &mut T,
     deserializer: D,
-    lenient: bool,
+    errors: FieldErrors,
 ) -> Result<(), D::Error>
 where
     T: ConfigFragment<'de>,
@@ -539,7 +554,7 @@ where
 {
     struct InPlaceVisitor<'a, T> {
         target: &'a mut T,
-        lenient: bool,
+        errors: FieldErrors,
     }
 
     impl<'de, T: ConfigFragment<'de>> Visitor<'de> for InPlaceVisitor<'_, T> {
@@ -563,7 +578,7 @@ where
                                 &key,
                                 format_args!("duplicate field `{canonical_field}`"),
                             );
-                            if self.lenient {
+                            if self.errors == FieldErrors::Warn {
                                 log::warn!("Failed to load config value: {formatted}");
                             } else {
                                 return Err(A::Error::custom(formatted));
@@ -574,19 +589,20 @@ where
                     }
                     Ok(None) => {
                         let did_you_mean = did_you_mean_suggestion(&key, T::visit_field_names);
-                        log::warn!(
-                            "{}",
-                            format_config_error(
-                                T::STRUCT_NAME,
-                                &key,
-                                format_args!("Unknown key{did_you_mean}")
-                            )
+                        let message = format_config_error(
+                            T::STRUCT_NAME,
+                            &key,
+                            format_args!("Unknown key{did_you_mean}"),
                         );
+                        if self.errors == FieldErrors::Reject {
+                            return Err(A::Error::custom(message));
+                        }
+                        log::warn!("{message}");
                         map.next_value::<SkipValue>()?;
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        if self.lenient {
+                        if self.errors == FieldErrors::Warn {
                             if msg.starts_with("Error in '") {
                                 log::warn!("Failed to load config value: {msg}");
                             } else {
@@ -611,7 +627,7 @@ where
         }
     }
 
-    deserializer.deserialize_map(InPlaceVisitor { target, lenient })
+    deserializer.deserialize_map(InPlaceVisitor { target, errors })
 }
 
 #[cfg(feature = "config-schema")]
